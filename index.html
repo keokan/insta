@@ -54,9 +54,13 @@ select{font:inherit;font-size:15px;padding:10px 12px;border:1.5px solid var(--li
 .dot{width:10px;height:10px;min-height:0;padding:0;border-radius:50%;background:#c9ccd9}
 .dot.on{background:var(--red);transform:scale(1.25)}
 .pos{font-weight:700;font-size:14px;color:var(--navy);min-width:52px;text-align:center}
-.seg{display:grid;grid-template-columns:1fr 1fr;border:1.5px solid var(--navy);border-radius:10px;overflow:hidden}
+.seg{display:grid;grid-template-columns:repeat(3,1fr);border:1.5px solid var(--navy);border-radius:10px;overflow:hidden}
 .seg button{border-radius:0;background:#fff;color:var(--navy);min-height:44px;padding:10px}
 .seg button[aria-checked=true]{background:var(--navy);color:#fff}
+.exttools{display:none;flex-direction:column;gap:12px;background:#f7f8fb;border:1px solid var(--line);border-radius:10px;padding:12px}
+.exttools.on{display:flex}
+.check{display:flex;gap:10px;align-items:center;font-size:15px;font-weight:600;color:var(--navy);cursor:pointer;min-height:36px}
+.check input{width:22px;height:22px;accent-color:var(--red);flex:none}
 .tools{display:flex;flex-direction:column;gap:12px}
 .zoomrow{display:flex;gap:10px;align-items:center;font-size:13px;color:var(--muted)}
 .zoomrow input{flex:1;accent-color:var(--red);min-width:0}
@@ -109,8 +113,13 @@ select{font:inherit;font-size:15px;padding:10px 12px;border:1.5px solid var(--li
       <div class="seg" role="radiogroup" aria-label="Çalışma modu">
         <button type="button" role="radio" aria-checked="true" id="modeBrowse">Gezin</button>
         <button type="button" role="radio" aria-checked="false" id="modeEdit">Düzenle</button>
+        <button type="button" role="radio" aria-checked="false" id="modeExtend">Genişlet</button>
       </div>
       <p class="hint" id="modeHint">Sağa sola kaydırarak fotoğrafları gezin. Konumlandırmak için “Düzenle”ye geçin.</p>
+      <div class="exttools" id="extTools">
+        <label class="check"><input type="checkbox" id="extToggle" disabled>Bu fotoğrafı genişlet</label>
+        <div class="zoomrow"><span>Az bulanık</span><input type="range" id="extBlur" min="0" max="1" step="0.01" value="0.45" disabled aria-label="Dolgunun bulanıklığı"><span>Çok bulanık</span></div>
+      </div>
       <div class="zoomrow"><span>Uzaklaş</span><input type="range" id="zoom" min="1" max="4" step="0.01" value="1" aria-label="Bu fotoğrafı yakınlaştır" disabled><span>Yakınlaş</span></div>
       <div class="mini">
         <button type="button" class="small" id="reset" disabled>Konumu sıfırla</button>
@@ -153,7 +162,7 @@ const NAME_PREFIX = 'oguzkaan-gonderi';
 
 const $ = id => document.getElementById(id);
 const el = { files:$('files'), add:$('addbtn'), count:$('count'), clearAll:$('clearAll'), track:$('track'), dots:$('dots'), pos:$('pos'),
-  prev:$('prev'), next:$('next'), modeB:$('modeBrowse'), modeE:$('modeEdit'), hint:$('modeHint'), zoom:$('zoom'), reset:$('reset'),
+  prev:$('prev'), next:$('next'), modeB:$('modeBrowse'), modeE:$('modeEdit'), modeX:$('modeExtend'), extTools:$('extTools'), extToggle:$('extToggle'), extBlur:$('extBlur'), hint:$('modeHint'), zoom:$('zoom'), reset:$('reset'),
   left:$('left'), right:$('right'), remove:$('remove'), size:$('size'), saveAll:$('saveAll'), saveOne:$('saveOne'), zip:$('zip'),
   status:$('status'), toast:$('toast'), overlay:$('overlay'), ovlist:$('ovlist'), ovclose:$('ovclose') };
 
@@ -175,13 +184,44 @@ function roundRect(c, x, y, w, h, r) {
 }
 function layout(sl) {
   const iw = sl.src.width, ih = sl.src.height;
-  const base = Math.max(WIN.w / iw, WIN.h / ih), s = base * sl.zoom;
+  const base = sl.extend ? Math.min(WIN.w / iw, WIN.h / ih) : Math.max(WIN.w / iw, WIN.h / ih), s = base * sl.zoom;
   return { w: iw * s, h: ih * s };
 }
 function clampOff(sl) {
   const { w, h } = layout(sl);
   const mx = Math.max(0, (w - WIN.w) / 2), my = Math.max(0, (h - WIN.h) / 2);
   sl.ox = clamp(sl.ox, -mx, mx); sl.oy = clamp(sl.oy, -my, my);
+}
+// ---- Genişlet: aynı fotoğrafın bulanık hâliyle boş alanı doldurma (tarayıcıdan bağımsız, canvas filter kullanmaz) ----
+function blurPass(src, dst, w, h, r, horiz) {
+  const len = horiz ? w : h, lines = horiz ? h : w, stride = horiz ? 4 : w * 4, ls = horiz ? w * 4 : 4, div = 2 * r + 1;
+  for (let l = 0; l < lines; l++) {
+    const base = l * ls; let R = 0, G = 0, B = 0;
+    for (let i = -r; i <= r; i++) { const k = base + clamp(i, 0, len - 1) * stride; R += src[k]; G += src[k + 1]; B += src[k + 2]; }
+    for (let i = 0; i < len; i++) {
+      const o = base + i * stride;
+      dst[o] = R / div; dst[o + 1] = G / div; dst[o + 2] = B / div; dst[o + 3] = 255;
+      const a = base + clamp(i + r + 1, 0, len - 1) * stride, d = base + clamp(i - r, 0, len - 1) * stride;
+      R += src[a] - src[d]; G += src[a + 1] - src[d + 1]; B += src[a + 2] - src[d + 2];
+    }
+  }
+}
+function blurFill(sl) {
+  const key = sl.blur.toFixed(2);
+  if (sl.bg && sl.bg.key === key) return sl.bg.canvas;
+  const tw = Math.round(260 - 200 * sl.blur), th = Math.max(2, Math.round(tw * WIN.h / WIN.w));
+  const cover = (cv, w, h) => { const sc = Math.max(w / cv.width, h / cv.height); return [(w - cv.width * sc) / 2, (h - cv.height * sc) / 2, cv.width * sc, cv.height * sc]; };
+  const mid = document.createElement('canvas'); mid.width = tw * 4; mid.height = th * 4;
+  const mx = mid.getContext('2d'); mx.imageSmoothingQuality = 'high';
+  mx.drawImage(sl.src, ...cover(sl.src, mid.width, mid.height));
+  const cn = document.createElement('canvas'); cn.width = tw; cn.height = th;
+  const x = cn.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(mid, 0, 0, tw, th);
+  mid.width = mid.height = 0;
+  const id = x.getImageData(0, 0, tw, th), a = id.data, b = new Uint8ClampedArray(a.length);
+  for (let i = 0; i < 3; i++) { blurPass(a, b, tw, th, 3, true); blurPass(b, a, tw, th, 3, false); }
+  x.putImageData(id, 0, 0);
+  sl.bg = { key, canvas: cn };
+  return cn;
 }
 function render(c, sl, size) {
   const k = size / S;
@@ -193,6 +233,7 @@ function render(c, sl, size) {
     const { w, h } = layout(sl);
     c.save();
     roundRect(c, WIN.x, WIN.y, WIN.w, WIN.h, WIN.r); c.clip();
+    if (sl.extend) c.drawImage(blurFill(sl), WIN.x, WIN.y, WIN.w, WIN.h);
     c.drawImage(sl.src, WIN.x + WIN.w / 2 + sl.ox - w / 2, WIN.y + WIN.h / 2 + sl.oy - h / 2, w, h);
     c.restore();
   } else {
@@ -235,7 +276,7 @@ el.files.addEventListener('change', async () => {
     setStatus(`Yükleniyor ${i + 1} / ${list.length}…`);
     try {
       const src = await decode(list[i], maxSide);
-      addSlide({ src, name: list[i].name, zoom: 1, ox: 0, oy: 0, ver: 0, blobs: {} });
+      addSlide({ src, name: list[i].name, zoom: 1, ox: 0, oy: 0, ver: 0, blobs: {}, extend: false, blur: 0.45, bg: null });
     } catch (e) { failed++; }
   }
   setStatus('');
@@ -290,6 +331,8 @@ function syncControls() {
   el.zoom.disabled = !has; el.reset.disabled = !has; el.remove.disabled = !has;
   el.left.disabled = idx <= 0; el.right.disabled = idx >= n - 1;
   el.zoom.value = cur ? cur.zoom : 1;
+  el.extToggle.disabled = !has; el.extBlur.disabled = !has || !(cur && cur.extend);
+  el.extToggle.checked = !!(cur && cur.extend); el.extBlur.value = cur ? cur.blur : 0.45;
   el.saveAll.textContent = n > 1 ? `Hepsini kaydet (${n})` : 'Hepsini kaydet';
   [...el.dots.children].forEach((d, i) => d.classList.toggle('on', i === idx));
   el.pos.textContent = n ? `${idx + 1} / ${n}` : '';
@@ -325,17 +368,31 @@ el.track.addEventListener('keydown', e => {
 });
 window.addEventListener('resize', () => { if (slides.length) goTo(idx, false); });
 
-// ---- Mod: Gezin / Düzenle ----
-function setMode(edit) {
-  editing = edit;
-  el.track.classList.toggle('editing', edit);
-  el.modeB.setAttribute('aria-checked', String(!edit)); el.modeE.setAttribute('aria-checked', String(edit));
-  el.hint.textContent = edit
-    ? 'Parmağınızla fotoğrafı çerçevede sürükleyin, iki parmakla yakınlaştırın. Başka fotoğrafa geçmek için ‹ › düğmelerini kullanın.'
-    : 'Sağa sola kaydırarak fotoğrafları gezin. Konumlandırmak için “Düzenle”ye geçin.';
+// ---- Mod: Gezin / Düzenle / Genişlet ----
+const HINTS = {
+  browse: 'Sağa sola kaydırarak fotoğrafları gezin. Konumlandırmak için “Düzenle”ye geçin.',
+  edit: 'Parmağınızla fotoğrafı çerçevede sürükleyin, iki parmakla yakınlaştırın. Başka fotoğrafa geçmek için ‹ › düğmelerini kullanın.',
+  extend: 'Seçili fotoğraf kırpılmadan ve bozulmadan tamamen sığdırılır; boş kalan kısımlar fotoğrafın bulanık hâliyle doldurulur. Her fotoğraf için ayrı açılıp kapanır, diğer fotoğraflara kaydırarak geçebilirsiniz.'
+};
+function setExtend(sl, on) {
+  if (!sl) return;
+  sl.extend = on; sl.zoom = 1; sl.ox = 0; sl.oy = 0;
+  schedule(sl); syncControls();
 }
-el.modeB.addEventListener('click', () => setMode(false));
-el.modeE.addEventListener('click', () => setMode(true));
+function setMode(m) {
+  editing = m === 'edit';
+  el.track.classList.toggle('editing', editing);
+  [['browse', el.modeB], ['edit', el.modeE], ['extend', el.modeX]].forEach(([k, b]) => b.setAttribute('aria-checked', String(k === m)));
+  el.extTools.classList.toggle('on', m === 'extend');
+  el.hint.textContent = HINTS[m];
+  if (m === 'extend') { const sl = slides[idx]; if (sl && !sl.extend) setExtend(sl, true); }
+  syncControls();
+}
+el.modeB.addEventListener('click', () => setMode('browse'));
+el.modeE.addEventListener('click', () => setMode('edit'));
+el.modeX.addEventListener('click', () => setMode('extend'));
+el.extToggle.addEventListener('change', () => setExtend(slides[idx], el.extToggle.checked));
+el.extBlur.addEventListener('input', () => { const sl = slides[idx]; if (!sl) return; sl.blur = parseFloat(el.extBlur.value); sl.bg = null; schedule(sl); });
 
 // ---- Konumlandırma (sürükle / sıkıştır) ----
 function attachPointer(cv, sl) {
